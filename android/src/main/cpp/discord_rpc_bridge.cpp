@@ -163,7 +163,7 @@ Discord_String toDiscordString(const std::string& s) {
     };
 }
 
-std::string fromDiscordString(Discord_String s, bool freePtr = false) {
+std::string fromDiscordString(Discord_String s) {
     std::string out;
     if (s.ptr && s.size > 0) {
         out.assign(reinterpret_cast<const char*>(s.ptr), s.size);
@@ -181,6 +181,7 @@ std::string toStdString(JNIEnv* env, jstring value) {
 }
 
 std::mutex gMutex;
+std::mutex gListenerMutex;
 DiscordApi gApi;
 Discord_Client gClient{};
 bool gClientReady = false;
@@ -248,21 +249,27 @@ void freeCallbackRef(void* ptr) {
 }
 
 void onStatusChanged(int32_t status, int32_t, int32_t, void*) {
+    bool didAttach = false;
+    JNIEnv* env = nullptr;
     jobject listener = nullptr;
     {
-        std::lock_guard<std::mutex> lock(gMutex);
-        listener = gStatusListener;
+        std::lock_guard<std::mutex> lock(gListenerMutex);
+        if (!gStatusListener) return;
+        env = getEnv(didAttach);
+        if (!env) return;
+        listener = env->NewLocalRef(gStatusListener);
     }
-    if (!listener) return;
-    bool didAttach = false;
-    JNIEnv* env = getEnv(didAttach);
-    if (!env) return;
+    if (!listener) {
+        releaseEnv(didAttach);
+        return;
+    }
     jclass cls = env->GetObjectClass(listener);
     jmethodID method = env->GetMethodID(cls, "onStatusChanged", "(I)V");
     if (method) {
         env->CallVoidMethod(listener, method, static_cast<jint>(status));
     }
     env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(listener);
     releaseEnv(didAttach);
 }
 
