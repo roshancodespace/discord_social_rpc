@@ -7,10 +7,6 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-/// Describes a downloadable Android native runtime bundle for one ABI.
-///
-/// The archive may be a `.zip`, `.jar`, or raw `.so` file. If [entries] is
-/// empty, the downloaded file itself is copied as [primaryLibraryName].
 class DiscordRuntimeSpec {
   final String abi;
   final Uri url;
@@ -97,8 +93,6 @@ class DiscordRuntimeState {
   }
 }
 
-/// Manages downloading, verifying, extracting, and deleting an optional
-/// Android runtime bundle inside app-private storage.
 class DiscordRuntimeManager {
   final Map<Abi, DiscordRuntimeSpec> bundles;
   final Future<Directory> Function()? storageDirectoryProvider;
@@ -273,7 +267,6 @@ class DiscordRuntimeManager {
         if (!entry.isFile) continue;
         final targetName = entries[entry.name];
         if (targetName == null) continue;
-        // Reject path traversal inside archive entry targets.
         final safeName = p.basename(targetName);
         final out = OutputFileStream(p.join(outputDir.path, safeName));
         try {

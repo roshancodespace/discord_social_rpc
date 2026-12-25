@@ -47,7 +47,6 @@ internal class RuntimeLoader(private val context: Context) {
         val appPrivateRoot = context.filesDir.canonicalFile
         val noBackupRoot = context.noBackupFilesDir.canonicalFile
 
-        // Android 14+ rejects dynamically loaded code outside app-private storage.
         val insidePrivateDir = dir.path.startsWith(appPrivateRoot.path) ||
             dir.path.startsWith(noBackupRoot.path)
         if (!insidePrivateDir || !dir.isDirectory) return false
@@ -86,9 +85,7 @@ internal class RuntimeLoader(private val context: Context) {
         val sdkInit = loadDiscordClass(className) ?: return
         try {
             sdkInit.getMethod("setEngineActivity", Activity::class.java).invoke(null, activity)
-        } catch (_: Throwable) {
-            // Fall back to direct ContextUtils init when present.
-        }
+        } catch (_: Throwable) {}
     }
 
     private fun loadDiscordClass(name: String): Class<*>? {

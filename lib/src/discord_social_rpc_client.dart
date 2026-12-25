@@ -7,11 +7,6 @@ import 'discord_activity.dart';
 import 'platform_interface.dart';
 import 'runtime_bundle.dart';
 
-/// Client for unauthenticated Discord Rich Presence on Android.
-///
-/// Requires the Discord Android app to be installed and signed in.
-/// Supply [runtimeBundles] when loading the native SDK on demand, or compile
-/// the AAR directly into your Android app.
 class DiscordSocialRpc {
   final DiscordRuntimeManager? runtime;
   bool _initialized = false;
@@ -58,7 +53,6 @@ class DiscordSocialRpc {
     }
   }
 
-  /// Ensures either the bundled SDK or a downloaded runtime is loaded.
   Future<bool> ensureRuntimeLoaded() async {
     if (!isSupported) return false;
     if (await isNativeReady()) return true;

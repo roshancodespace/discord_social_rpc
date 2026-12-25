@@ -25,7 +25,6 @@ class DiscordActivityTimestamps {
 
   const DiscordActivityTimestamps({this.startSeconds, this.endSeconds});
 
-  /// Convenience constructor from Unix millisecond timestamps.
   factory DiscordActivityTimestamps.fromMilliseconds({
     int? startMs,
     int? endMs,
@@ -112,7 +111,6 @@ class DiscordActivity {
     if (stateUrl != null && stateUrl!.isNotEmpty) 'stateUrl': stateUrl,
     if (timestamps != null) 'timestamps': timestamps!.toMap(),
     if (assets != null) 'assets': assets!.toMap(),
-    // Discord allows at most two buttons per activity.
     if (buttons.isNotEmpty)
       'buttons': buttons.take(2).map((b) => b.toMap()).toList(),
   };

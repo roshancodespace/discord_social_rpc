@@ -16,7 +16,6 @@
 
 namespace {
 
-// Minimal ABI definitions matching Discord Social SDK 1.11 cdiscord.h.
 struct Discord_String {
     uint8_t* ptr;
     size_t size;

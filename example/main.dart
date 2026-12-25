@@ -3,8 +3,6 @@ import 'dart:ffi';
 import 'package:discord_social_rpc/discord_social_rpc.dart';
 
 Future<void> main() async {
-  // Replace with your own hosted bundle URLs and SHA-256 hashes if loading
-  // the SDK on demand instead of compiling the AAR into your app.
   final rpc = DiscordSocialRpc(
     runtimeBundles: {
       Abi.androidArm64: DiscordRuntimeSpec(
