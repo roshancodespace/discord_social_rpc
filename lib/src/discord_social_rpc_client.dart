@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import 'discord_activity.dart';
 import 'discord_auth.dart';
+import 'discord_rpc_capability.dart';
 import 'platform_interface.dart';
 import 'runtime_bundle.dart';
 
@@ -34,6 +35,20 @@ class DiscordSocialRpc {
     } catch (_) {
       return false;
     }
+  }
+
+  Future<DiscordRpcCapability> getRpcCapability() async {
+    if (!isSupported) return const DiscordRpcCapability();
+    try {
+      return await _platform.getRpcCapability();
+    } catch (_) {
+      return const DiscordRpcCapability();
+    }
+  }
+
+  Future<bool> isRpcServiceAvailable() async {
+    final capability = await getRpcCapability();
+    return capability.isOfficialRpcAvailable;
   }
 
   Future<bool> isBundled() async {

@@ -3,6 +3,7 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
 import 'discord_activity.dart';
 import 'discord_auth.dart';
+import 'discord_rpc_capability.dart';
 
 abstract class DiscordSocialRpcPlatform extends PlatformInterface {
   DiscordSocialRpcPlatform() : super(token: _token);
@@ -18,6 +19,7 @@ abstract class DiscordSocialRpcPlatform extends PlatformInterface {
   }
 
   Future<bool> isDiscordAppInstalled();
+  Future<DiscordRpcCapability> getRpcCapability();
   Future<bool> isNativeReady();
   Future<bool> isBundled();
   Future<bool> loadRuntime(String directoryPath);
@@ -67,6 +69,15 @@ class MethodChannelDiscordSocialRpc extends DiscordSocialRpcPlatform {
   @override
   Future<bool> isDiscordAppInstalled() async =>
       await _channel.invokeMethod<bool>('isDiscordAppInstalled') ?? false;
+
+  @override
+  Future<DiscordRpcCapability> getRpcCapability() async {
+    final res = await _channel.invokeMapMethod<Object?, Object?>(
+      'getRpcCapability',
+    );
+    if (res == null) return const DiscordRpcCapability();
+    return DiscordRpcCapability.fromMap(res);
+  }
 
   @override
   Future<bool> isNativeReady() async =>

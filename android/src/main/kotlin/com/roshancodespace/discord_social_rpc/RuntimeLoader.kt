@@ -39,7 +39,8 @@ internal object NativeBridge {
     external fun nativeLoad(path: String?): Boolean
     external fun nativeIsLoaded(): Boolean
     external fun nativeSetStatusListener(listener: StatusListener?)
-    external fun nativeInitialize(applicationId: Long): Boolean
+    external fun nativeInitialize(applicationId: Long, hasActivity: Boolean): Boolean
+    external fun nativeReapplyApplicationId()
     external fun nativeGetDefaultPresenceScopes(): String
     external fun nativeAuthorize(
         applicationId: Long,

@@ -65,6 +65,7 @@ using AuthCb = void (*)(Discord_ClientResult*, Discord_String, Discord_String, v
 using TokenCb = void (*)(Discord_ClientResult*, Discord_String, Discord_String, int32_t, int32_t, Discord_String, void*);
 using ResultCb = void (*)(Discord_ClientResult*, void*);
 using StatusCb = void (*)(int32_t, int32_t, int32_t, void*);
+using LogCb = void (*)(Discord_String, int32_t, void*);
 
 struct DiscordApi {
     void* handle = nullptr;
@@ -75,6 +76,7 @@ struct DiscordApi {
     void (*clientInit)(Discord_Client*) = nullptr;
     void (*clientDrop)(Discord_Client*) = nullptr;
     void (*clientSetApplicationId)(Discord_Client*, uint64_t) = nullptr;
+    void (*clientAddLogCallback)(Discord_Client*, LogCb, FreeFn, void*, int32_t) = nullptr;
     void (*clientUpdateRichPresence)(Discord_Client*, Discord_Activity*, UpdateRpcCb, FreeFn, void*) = nullptr;
     void (*clientClearRichPresence)(Discord_Client*) = nullptr;
 
@@ -185,6 +187,8 @@ std::mutex gListenerMutex;
 DiscordApi gApi;
 Discord_Client gClient{};
 bool gClientReady = false;
+uint64_t gApplicationId = 0;
+bool gNeedsAppIdBind = false;
 JavaVM* gJvm = nullptr;
 jobject gStatusListener = nullptr;
 std::atomic<bool> gPumpRunning{false};
@@ -397,9 +401,24 @@ void stopCallbackPump() {
     }
 }
 
+void onSdkLog(Discord_String message, int32_t severity, void*) {
+    const std::string text = fromDiscordString(message);
+    if (text.empty()) return;
+    int prio = ANDROID_LOG_INFO;
+    if (severity == 3) {
+        prio = ANDROID_LOG_WARN;
+    } else if (severity >= 4) {
+        prio = ANDROID_LOG_ERROR;
+    } else if (severity <= 1) {
+        prio = ANDROID_LOG_DEBUG;
+    }
+    __android_log_print(prio, LOG_TAG, "%s", text.c_str());
+}
+
 void onUpdateRpcResult(Discord_ClientResult* result, void*) {
     if (gApi.resultSuccessful && result && !gApi.resultSuccessful(result)) {
-        LOGI("UpdateRichPresence returned non-success");
+        const std::string err = readResultError(result);
+        LOGE("UpdateRichPresence failed: %s", err.c_str());
     }
 }
 
@@ -421,6 +440,7 @@ bool loadLibraryLocked(const char* path) {
     ok &= loadSym(handle, "Discord_Client_Init", api.clientInit);
     ok &= loadSym(handle, "Discord_Client_Drop", api.clientDrop);
     ok &= loadSym(handle, "Discord_Client_SetApplicationId", api.clientSetApplicationId);
+    loadSym(handle, "Discord_Client_AddLogCallback", api.clientAddLogCallback, false);
     ok &= loadSym(handle, "Discord_Client_UpdateRichPresence", api.clientUpdateRichPresence);
     ok &= loadSym(handle, "Discord_Client_ClearRichPresence", api.clientClearRichPresence);
 
@@ -557,7 +577,8 @@ JNIEXPORT jboolean JNICALL
 Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeInitialize(
     JNIEnv*,
     jobject,
-    jlong applicationId
+    jlong applicationId,
+    jboolean hasActivity
 ) {
     {
         std::lock_guard<std::mutex> lock(gMutex);
@@ -568,7 +589,12 @@ Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeInitialize(
             gClientReady = false;
         }
         gApi.clientInit(&gClient);
-        gApi.clientSetApplicationId(&gClient, static_cast<uint64_t>(applicationId));
+        if (gApi.clientAddLogCallback) {
+            gApi.clientAddLogCallback(&gClient, onSdkLog, nullptr, nullptr, 2);
+        }
+        gApplicationId = static_cast<uint64_t>(applicationId);
+        gNeedsAppIdBind = (hasActivity != JNI_TRUE);
+        gApi.clientSetApplicationId(&gClient, gApplicationId);
         if (gApi.clientSetStatusChangedCallback) {
             gApi.clientSetStatusChangedCallback(&gClient, onStatusChanged, nullptr, nullptr);
         }
@@ -576,6 +602,19 @@ Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeInitialize(
     }
     startCallbackPump();
     return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeReapplyApplicationId(
+    JNIEnv*,
+    jobject
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gApi.handle || !gClientReady || !gNeedsAppIdBind || gApplicationId == 0) {
+        return;
+    }
+    gNeedsAppIdBind = false;
+    gApi.clientSetApplicationId(&gClient, gApplicationId);
 }
 
 JNIEXPORT jstring JNICALL
@@ -993,6 +1032,8 @@ Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeDispose(
         gClient.opaque = nullptr;
         gClientReady = false;
     }
+    gApplicationId = 0;
+    gNeedsAppIdBind = false;
 }
 
 }  // extern "C"
