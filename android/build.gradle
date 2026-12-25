@@ -1,0 +1,83 @@
+group 'com.roshancodespace.discord_social_rpc'
+version '0.1.0'
+
+buildscript {
+    ext.kotlin_version = '1.9.24'
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.5.2'
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
+    }
+}
+
+rootProject.allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
+
+def configuredAar = project.findProperty('discordSocialSdkAar')
+        ?: System.getenv('DISCORD_SOCIAL_SDK_AAR')
+def sdkAarFile = configuredAar ? file(configuredAar) : file('libs/discord_partner_sdk.aar')
+def hasBundledSdk = sdkAarFile.exists()
+
+android {
+    namespace 'com.roshancodespace.discord_social_rpc'
+    compileSdk 35
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    sourceSets {
+        main.java.srcDirs += 'src/main/kotlin'
+    }
+
+    defaultConfig {
+        minSdk 21
+        consumerProguardFiles 'consumer-rules.pro'
+        buildConfigField 'boolean', 'HAS_BUNDLED_DISCORD_SDK', hasBundledSdk ? 'true' : 'false'
+
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++17 -O2'
+                arguments '-DANDROID_STL=c++_static'
+            }
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    packaging {
+        jniLibs {
+            pickFirsts += '**/libdiscord_partner_sdk.so'
+        }
+    }
+}
+
+dependencies {
+    if (hasBundledSdk) {
+        implementation files(sdkAarFile)
+    }
+}

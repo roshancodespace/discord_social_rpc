@@ -1,0 +1,11 @@
+.dart_tool/
+build/
+pubspec.lock
+.gradle/
+android/.gradle/
+android/build/
+android/local.properties
+android/libs/*.aar
+*.so
+*.aar
+third_party/

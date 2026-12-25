@@ -1,0 +1,4 @@
+-keep class com.roshancodespace.discord_social_rpc.** { *; }
+-keep class com.discord.socialsdk.** { *; }
+-keep class com.discord.org.webrtc.ContextUtils { *; }
+-dontwarn com.discord.**
