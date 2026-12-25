@@ -1,3 +1,7 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+
 group 'com.roshancodespace.discord_social_rpc'
 version '0.2.0'
 
@@ -13,20 +17,67 @@ buildscript {
     }
 }
 
+def configuredAar = project.findProperty('discordSocialSdkAar')
+        ?: System.getenv('DISCORD_SOCIAL_SDK_AAR')
+def sdkAarFile = configuredAar ? file(configuredAar) : file('libs/discord_partner_sdk.aar')
+def hasBundledSdk = sdkAarFile.exists()
+
+def sdkGroup = 'com.discord'
+def sdkArtifact = 'discord_partner_sdk'
+def sdkMavenDir = new File(project.layout.buildDirectory.get().asFile, 'discord-sdk-maven')
+def sdkVersion = null
+
+if (hasBundledSdk) {
+    def digest = MessageDigest.getInstance('SHA-256')
+    sdkAarFile.withInputStream { stream ->
+        def buffer = new byte[65536]
+        int read
+        while ((read = stream.read(buffer)) != -1) {
+            digest.update(buffer, 0, read)
+        }
+    }
+    def hex = new StringBuilder()
+    for (byte b : digest.digest()) {
+        hex.append(String.format('%02x', b & 0xff))
+    }
+    sdkVersion = hex.substring(0, 12)
+
+    def artifactDir = new File(sdkMavenDir, "${sdkGroup.replace('.', '/')}/${sdkArtifact}/${sdkVersion}")
+    def targetAar = new File(artifactDir, "${sdkArtifact}-${sdkVersion}.aar")
+    def targetPom = new File(artifactDir, "${sdkArtifact}-${sdkVersion}.pom")
+    artifactDir.mkdirs()
+    if (!targetAar.exists() || targetAar.length() != sdkAarFile.length()) {
+        Files.copy(sdkAarFile.toPath(), targetAar.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+    if (!targetPom.exists()) {
+        targetPom.text = """<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>${sdkGroup}</groupId>
+  <artifactId>${sdkArtifact}</artifactId>
+  <version>${sdkVersion}</version>
+  <packaging>aar</packaging>
+</project>
+"""
+    }
+}
+
 rootProject.allprojects {
     repositories {
         google()
         mavenCentral()
+        if (hasBundledSdk) {
+            maven {
+                url = sdkMavenDir.toURI()
+                content {
+                    includeModule(sdkGroup, sdkArtifact)
+                }
+            }
+        }
     }
 }
 
 apply plugin: 'com.android.library'
 apply plugin: 'kotlin-android'
-
-def configuredAar = project.findProperty('discordSocialSdkAar')
-        ?: System.getenv('DISCORD_SOCIAL_SDK_AAR')
-def sdkAarFile = configuredAar ? file(configuredAar) : file('libs/discord_partner_sdk.aar')
-def hasBundledSdk = sdkAarFile.exists()
 
 android {
     namespace 'com.roshancodespace.discord_social_rpc'
@@ -78,7 +129,7 @@ android {
 
 dependencies {
     if (hasBundledSdk) {
-        implementation files(sdkAarFile)
+        implementation "${sdkGroup}:${sdkArtifact}:${sdkVersion}"
         implementation 'androidx.browser:browser:1.8.0'
     }
 }
