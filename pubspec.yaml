@@ -3,7 +3,7 @@ description: >-
   Lightweight Flutter plugin for unauthenticated Discord Rich Presence on
   Android using the Discord Social SDK (1.10+), with optional on-demand runtime
   bundle downloading.
-version: 0.1.0
+version: 0.2.0
 homepage: https://github.com/roshancodespace/discord_social_rpc
 repository: https://github.com/roshancodespace/discord_social_rpc
 issue_tracker: https://github.com/roshancodespace/discord_social_rpc/issues

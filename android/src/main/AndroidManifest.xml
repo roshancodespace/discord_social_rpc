@@ -12,15 +12,15 @@
 
     <queries>
         <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
             <action android:name="com.discord.socialsdk.rpc.IDiscordRpcService" />
         </intent>
         <package android:name="com.discord" />
     </queries>
 
     <application>
-        <activity
-            android:name="com.discord.socialsdk.AuthenticationActivity"
-            tools:node="remove" />
         <service
             android:name="com.discord.socialsdk.ForegroundService"
             tools:node="remove" />

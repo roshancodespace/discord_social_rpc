@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'discord_activity.dart';
+import 'discord_auth.dart';
 import 'platform_interface.dart';
 import 'runtime_bundle.dart';
 
@@ -82,6 +83,142 @@ class DiscordSocialRpc {
       _initialized = false;
       return false;
     }
+  }
+
+  Future<String> getDefaultPresenceScopes() async {
+    if (!isSupported) return 'openid sdk.social_layer_presence';
+    return _platform.getDefaultPresenceScopes();
+  }
+
+  Future<DiscordAuthorizationResult> authorize({
+    required String applicationId,
+    String? scopes,
+    String? customSchemeParam,
+  }) async {
+    if (!isSupported) {
+      throw UnsupportedError('Supported on Android only');
+    }
+    if (!_initialized && !await initialize(applicationId)) {
+      throw StateError('Discord Social SDK is not ready');
+    }
+    return _platform.authorize(
+      applicationId: applicationId,
+      scopes: scopes,
+      customSchemeParam: customSchemeParam,
+    );
+  }
+
+  Future<DiscordTokenBundle> exchangeCode({
+    required String applicationId,
+    required String code,
+    required String codeVerifier,
+    required String redirectUri,
+  }) async {
+    if (!isSupported) {
+      throw UnsupportedError('Supported on Android only');
+    }
+    if (!_initialized && !await initialize(applicationId)) {
+      throw StateError('Discord Social SDK is not ready');
+    }
+    return _platform.exchangeCode(
+      applicationId: applicationId,
+      code: code,
+      codeVerifier: codeVerifier,
+      redirectUri: redirectUri,
+    );
+  }
+
+  Future<DiscordTokenBundle> refreshToken({
+    required String applicationId,
+    required String refreshToken,
+  }) async {
+    if (!isSupported) {
+      throw UnsupportedError('Supported on Android only');
+    }
+    if (!_initialized && !await initialize(applicationId)) {
+      throw StateError('Discord Social SDK is not ready');
+    }
+    return _platform.refreshToken(
+      applicationId: applicationId,
+      refreshToken: refreshToken,
+    );
+  }
+
+  Future<bool> connectWithToken(
+    String accessToken, {
+    int tokenType = 1,
+  }) async {
+    if (!isSupported || !_initialized) return false;
+    try {
+      return await _platform.updateTokenAndConnect(
+        accessToken: accessToken,
+        tokenType: tokenType,
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<DiscordTokenBundle> loginWithOAuth(
+    String applicationId, {
+    String? scopes,
+    String? customSchemeParam,
+  }) async {
+    final auth = await authorize(
+      applicationId: applicationId,
+      scopes: scopes,
+      customSchemeParam: customSchemeParam,
+    );
+    final tokens = await exchangeCode(
+      applicationId: applicationId,
+      code: auth.code,
+      codeVerifier: auth.codeVerifier,
+      redirectUri: auth.redirectUri,
+    );
+    await connectWithToken(tokens.accessToken, tokenType: tokens.tokenType);
+    return tokens;
+  }
+
+  Future<void> disconnect() async {
+    if (!isSupported || !_initialized) return;
+    try {
+      await _platform.disconnect();
+    } catch (_) {}
+  }
+
+  Future<void> revokeToken({
+    required String applicationId,
+    required String token,
+  }) async {
+    if (!isSupported || !_initialized) return;
+    try {
+      await _platform.revokeToken(applicationId: applicationId, token: token);
+    } catch (_) {}
+  }
+
+  Future<DiscordConnectionStatus> getStatus() async {
+    if (!isSupported || !_initialized) {
+      return DiscordConnectionStatus.disconnected;
+    }
+    try {
+      return await _platform.getStatus();
+    } catch (_) {
+      return DiscordConnectionStatus.disconnected;
+    }
+  }
+
+  Future<DiscordUserInfo?> getCurrentUser() async {
+    if (!isSupported || !_initialized) return null;
+    try {
+      return await _platform.getCurrentUser();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Stream<DiscordConnectionStatus> get statusStream {
+    if (!isSupported) return const Stream.empty();
+    return _platform.statusStream;
   }
 
   Future<bool> updateActivity(DiscordActivity activity) async {

@@ -41,14 +41,35 @@ struct Discord_ActivityButton {
     void* opaque;
 };
 
+struct Discord_AuthorizationArgs {
+    void* opaque;
+};
+
+struct Discord_AuthorizationCodeChallenge {
+    void* opaque;
+};
+
+struct Discord_AuthorizationCodeVerifier {
+    void* opaque;
+};
+
+struct Discord_UserHandle {
+    void* opaque;
+};
+
 struct Discord_ClientResult;
 
 using FreeFn = void (*)(void*);
 using UpdateRpcCb = void (*)(Discord_ClientResult*, void*);
+using AuthCb = void (*)(Discord_ClientResult*, Discord_String, Discord_String, void*);
+using TokenCb = void (*)(Discord_ClientResult*, Discord_String, Discord_String, int32_t, int32_t, Discord_String, void*);
+using ResultCb = void (*)(Discord_ClientResult*, void*);
+using StatusCb = void (*)(int32_t, int32_t, int32_t, void*);
 
 struct DiscordApi {
     void* handle = nullptr;
 
+    void (*discordFree)(void*) = nullptr;
     void (*runCallbacks)() = nullptr;
 
     void (*clientInit)(Discord_Client*) = nullptr;
@@ -90,12 +111,45 @@ struct DiscordApi {
     void (*buttonSetUrl)(Discord_ActivityButton*, Discord_String) = nullptr;
 
     bool (*resultSuccessful)(Discord_ClientResult*) = nullptr;
+    void (*resultError)(Discord_ClientResult*, Discord_String*) = nullptr;
+
+    void (*getDefaultPresenceScopes)(Discord_String*) = nullptr;
+    void (*createCodeVerifier)(Discord_Client*, Discord_AuthorizationCodeVerifier*) = nullptr;
+    void (*verifierChallenge)(Discord_AuthorizationCodeVerifier*, Discord_AuthorizationCodeChallenge*) = nullptr;
+    void (*verifierString)(Discord_AuthorizationCodeVerifier*, Discord_String*) = nullptr;
+    void (*verifierDrop)(Discord_AuthorizationCodeVerifier*) = nullptr;
+    void (*challengeDrop)(Discord_AuthorizationCodeChallenge*) = nullptr;
+
+    void (*authArgsInit)(Discord_AuthorizationArgs*) = nullptr;
+    void (*authArgsDrop)(Discord_AuthorizationArgs*) = nullptr;
+    void (*authArgsSetClientId)(Discord_AuthorizationArgs*, uint64_t) = nullptr;
+    void (*authArgsSetScopes)(Discord_AuthorizationArgs*, Discord_String) = nullptr;
+    void (*authArgsSetCodeChallenge)(Discord_AuthorizationArgs*, Discord_AuthorizationCodeChallenge*) = nullptr;
+    void (*authArgsSetCustomSchemeParam)(Discord_AuthorizationArgs*, Discord_String*) = nullptr;
+
+    void (*clientAuthorize)(Discord_Client*, Discord_AuthorizationArgs*, AuthCb, FreeFn, void*) = nullptr;
+    void (*clientGetToken)(Discord_Client*, uint64_t, Discord_String, Discord_String, Discord_String, TokenCb, FreeFn, void*) = nullptr;
+    void (*clientRefreshToken)(Discord_Client*, uint64_t, Discord_String, TokenCb, FreeFn, void*) = nullptr;
+    void (*clientUpdateToken)(Discord_Client*, int32_t, Discord_String, ResultCb, FreeFn, void*) = nullptr;
+    void (*clientConnect)(Discord_Client*) = nullptr;
+    void (*clientDisconnect)(Discord_Client*) = nullptr;
+    void (*clientRevokeToken)(Discord_Client*, uint64_t, Discord_String, ResultCb, FreeFn, void*) = nullptr;
+    int32_t (*clientGetStatus)(Discord_Client*) = nullptr;
+    void (*clientSetStatusChangedCallback)(Discord_Client*, StatusCb, FreeFn, void*) = nullptr;
+
+    bool (*clientGetCurrentUserV2)(Discord_Client*, Discord_UserHandle*) = nullptr;
+    void (*userDrop)(Discord_UserHandle*) = nullptr;
+    uint64_t (*userId)(Discord_UserHandle*) = nullptr;
+    void (*userUsername)(Discord_UserHandle*, Discord_String*) = nullptr;
+    bool (*userGlobalName)(Discord_UserHandle*, Discord_String*) = nullptr;
+    void (*userDisplayName)(Discord_UserHandle*, Discord_String*) = nullptr;
+    void (*userAvatarUrl)(Discord_UserHandle*, int32_t, int32_t, Discord_String*) = nullptr;
 };
 
 template <typename T>
-bool loadSym(void* handle, const char* name, T& out) {
+bool loadSym(void* handle, const char* name, T& out, bool required = true) {
     out = reinterpret_cast<T>(dlsym(handle, name));
-    if (!out) {
+    if (!out && required) {
         LOGE("Missing symbol: %s", name);
         return false;
     }
@@ -107,6 +161,14 @@ Discord_String toDiscordString(const std::string& s) {
         reinterpret_cast<uint8_t*>(const_cast<char*>(s.data())),
         s.size(),
     };
+}
+
+std::string fromDiscordString(Discord_String s, bool freePtr = false) {
+    std::string out;
+    if (s.ptr && s.size > 0) {
+        out.assign(reinterpret_cast<const char*>(s.ptr), s.size);
+    }
+    return out;
 }
 
 std::string toStdString(JNIEnv* env, jstring value) {
@@ -122,8 +184,189 @@ std::mutex gMutex;
 DiscordApi gApi;
 Discord_Client gClient{};
 bool gClientReady = false;
+JavaVM* gJvm = nullptr;
+jobject gStatusListener = nullptr;
 std::atomic<bool> gPumpRunning{false};
 std::thread gPumpThread;
+
+std::string takeOwnedString(Discord_String s) {
+    std::string out = fromDiscordString(s);
+    if (s.ptr && gApi.discordFree) {
+        gApi.discordFree(s.ptr);
+    }
+    return out;
+}
+
+std::string readResultError(Discord_ClientResult* result) {
+    if (!result || !gApi.resultError) return "Discord SDK error";
+    Discord_String err{};
+    gApi.resultError(result, &err);
+    std::string msg = takeOwnedString(err);
+    return msg.empty() ? "Discord SDK error" : msg;
+}
+
+JNIEnv* getEnv(bool& didAttach) {
+    didAttach = false;
+    if (!gJvm) return nullptr;
+    JNIEnv* env = nullptr;
+    if (gJvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) {
+        return env;
+    }
+#ifdef __ANDROID__
+    if (gJvm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+#else
+    if (gJvm->AttachCurrentThread(reinterpret_cast<void**>(&env), nullptr) == JNI_OK) {
+#endif
+        didAttach = true;
+        return env;
+    }
+    return nullptr;
+}
+
+void releaseEnv(bool didAttach) {
+    if (didAttach && gJvm) {
+        gJvm->DetachCurrentThread();
+    }
+}
+
+struct CallbackRef {
+    jobject obj = nullptr;
+    std::string verifier;
+};
+
+void freeCallbackRef(void* ptr) {
+    auto* ref = static_cast<CallbackRef*>(ptr);
+    if (!ref) return;
+    if (ref->obj) {
+        bool didAttach = false;
+        if (JNIEnv* env = getEnv(didAttach)) {
+            env->DeleteGlobalRef(ref->obj);
+            releaseEnv(didAttach);
+        }
+    }
+    delete ref;
+}
+
+void onStatusChanged(int32_t status, int32_t, int32_t, void*) {
+    jobject listener = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        listener = gStatusListener;
+    }
+    if (!listener) return;
+    bool didAttach = false;
+    JNIEnv* env = getEnv(didAttach);
+    if (!env) return;
+    jclass cls = env->GetObjectClass(listener);
+    jmethodID method = env->GetMethodID(cls, "onStatusChanged", "(I)V");
+    if (method) {
+        env->CallVoidMethod(listener, method, static_cast<jint>(status));
+    }
+    env->DeleteLocalRef(cls);
+    releaseEnv(didAttach);
+}
+
+void onAuthorizeComplete(Discord_ClientResult* result, Discord_String code, Discord_String redirectUri, void* userData) {
+    auto* ref = static_cast<CallbackRef*>(userData);
+    if (!ref || !ref->obj) return;
+    bool didAttach = false;
+    JNIEnv* env = getEnv(didAttach);
+    if (!env) return;
+
+    jclass cls = env->GetObjectClass(ref->obj);
+    if (gApi.resultSuccessful && result && gApi.resultSuccessful(result)) {
+        jmethodID okMethod = env->GetMethodID(cls, "onSuccess", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+        if (okMethod) {
+            jstring jCode = env->NewStringUTF(fromDiscordString(code).c_str());
+            jstring jRedirect = env->NewStringUTF(fromDiscordString(redirectUri).c_str());
+            jstring jVerifier = env->NewStringUTF(ref->verifier.c_str());
+            env->CallVoidMethod(ref->obj, okMethod, jCode, jRedirect, jVerifier);
+            env->DeleteLocalRef(jCode);
+            env->DeleteLocalRef(jRedirect);
+            env->DeleteLocalRef(jVerifier);
+        }
+    } else {
+        jmethodID errMethod = env->GetMethodID(cls, "onError", "(Ljava/lang/String;)V");
+        if (errMethod) {
+            jstring jErr = env->NewStringUTF(readResultError(result).c_str());
+            env->CallVoidMethod(ref->obj, errMethod, jErr);
+            env->DeleteLocalRef(jErr);
+        }
+    }
+    env->DeleteLocalRef(cls);
+    releaseEnv(didAttach);
+}
+
+void onTokenComplete(
+    Discord_ClientResult* result,
+    Discord_String accessToken,
+    Discord_String refreshToken,
+    int32_t tokenType,
+    int32_t expiresIn,
+    Discord_String scopes,
+    void* userData
+) {
+    auto* ref = static_cast<CallbackRef*>(userData);
+    if (!ref || !ref->obj) return;
+    bool didAttach = false;
+    JNIEnv* env = getEnv(didAttach);
+    if (!env) return;
+
+    jclass cls = env->GetObjectClass(ref->obj);
+    if (gApi.resultSuccessful && result && gApi.resultSuccessful(result)) {
+        jmethodID okMethod = env->GetMethodID(cls, "onSuccess", "(Ljava/lang/String;Ljava/lang/String;IILjava/lang/String;)V");
+        if (okMethod) {
+            jstring jAccess = env->NewStringUTF(fromDiscordString(accessToken).c_str());
+            jstring jRefresh = env->NewStringUTF(fromDiscordString(refreshToken).c_str());
+            jstring jScopes = env->NewStringUTF(fromDiscordString(scopes).c_str());
+            env->CallVoidMethod(ref->obj, okMethod, jAccess, jRefresh, tokenType, expiresIn, jScopes);
+            env->DeleteLocalRef(jAccess);
+            env->DeleteLocalRef(jRefresh);
+            env->DeleteLocalRef(jScopes);
+        }
+    } else {
+        jmethodID errMethod = env->GetMethodID(cls, "onError", "(Ljava/lang/String;)V");
+        if (errMethod) {
+            jstring jErr = env->NewStringUTF(readResultError(result).c_str());
+            env->CallVoidMethod(ref->obj, errMethod, jErr);
+            env->DeleteLocalRef(jErr);
+        }
+    }
+    env->DeleteLocalRef(cls);
+    releaseEnv(didAttach);
+}
+
+void onResultComplete(Discord_ClientResult* result, void* userData) {
+    auto* ref = static_cast<CallbackRef*>(userData);
+    if (!ref || !ref->obj) return;
+    bool didAttach = false;
+    JNIEnv* env = getEnv(didAttach);
+    if (!env) return;
+
+    jclass cls = env->GetObjectClass(ref->obj);
+    if (gApi.resultSuccessful && result && gApi.resultSuccessful(result)) {
+        jmethodID okMethod = env->GetMethodID(cls, "onSuccess", "()V");
+        if (okMethod) {
+            env->CallVoidMethod(ref->obj, okMethod);
+        }
+    } else {
+        jmethodID errMethod = env->GetMethodID(cls, "onError", "(Ljava/lang/String;)V");
+        if (errMethod) {
+            jstring jErr = env->NewStringUTF(readResultError(result).c_str());
+            env->CallVoidMethod(ref->obj, errMethod, jErr);
+            env->DeleteLocalRef(jErr);
+        }
+    }
+    env->DeleteLocalRef(cls);
+    releaseEnv(didAttach);
+}
+
+void onUpdateTokenAndConnectComplete(Discord_ClientResult* result, void* userData) {
+    if (gApi.resultSuccessful && result && gApi.resultSuccessful(result) && gApi.clientConnect && gClientReady) {
+        gApi.clientConnect(&gClient);
+    }
+    onResultComplete(result, userData);
+}
 
 void startCallbackPump() {
     if (gPumpRunning.exchange(true)) return;
@@ -135,7 +378,7 @@ void startCallbackPump() {
                     gApi.runCallbacks();
                 }
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
     });
 }
@@ -166,6 +409,7 @@ bool loadLibraryLocked(const char* path) {
     api.handle = handle;
 
     bool ok = true;
+    loadSym(handle, "Discord_Free", api.discordFree, false);
     ok &= loadSym(handle, "Discord_RunCallbacks", api.runCallbacks);
     ok &= loadSym(handle, "Discord_Client_Init", api.clientInit);
     ok &= loadSym(handle, "Discord_Client_Drop", api.clientDrop);
@@ -205,7 +449,40 @@ bool loadLibraryLocked(const char* path) {
     ok &= loadSym(handle, "Discord_ActivityButton_SetLabel", api.buttonSetLabel);
     ok &= loadSym(handle, "Discord_ActivityButton_SetUrl", api.buttonSetUrl);
 
-    loadSym(handle, "Discord_ClientResult_Successful", api.resultSuccessful);
+    loadSym(handle, "Discord_ClientResult_Successful", api.resultSuccessful, false);
+    loadSym(handle, "Discord_ClientResult_Error", api.resultError, false);
+
+    loadSym(handle, "Discord_Client_GetDefaultPresenceScopes", api.getDefaultPresenceScopes, false);
+    loadSym(handle, "Discord_Client_CreateAuthorizationCodeVerifier", api.createCodeVerifier, false);
+    loadSym(handle, "Discord_AuthorizationCodeVerifier_Challenge", api.verifierChallenge, false);
+    loadSym(handle, "Discord_AuthorizationCodeVerifier_Verifier", api.verifierString, false);
+    loadSym(handle, "Discord_AuthorizationCodeVerifier_Drop", api.verifierDrop, false);
+    loadSym(handle, "Discord_AuthorizationCodeChallenge_Drop", api.challengeDrop, false);
+
+    loadSym(handle, "Discord_AuthorizationArgs_Init", api.authArgsInit, false);
+    loadSym(handle, "Discord_AuthorizationArgs_Drop", api.authArgsDrop, false);
+    loadSym(handle, "Discord_AuthorizationArgs_SetClientId", api.authArgsSetClientId, false);
+    loadSym(handle, "Discord_AuthorizationArgs_SetScopes", api.authArgsSetScopes, false);
+    loadSym(handle, "Discord_AuthorizationArgs_SetCodeChallenge", api.authArgsSetCodeChallenge, false);
+    loadSym(handle, "Discord_AuthorizationArgs_SetCustomSchemeParam", api.authArgsSetCustomSchemeParam, false);
+
+    loadSym(handle, "Discord_Client_Authorize", api.clientAuthorize, false);
+    loadSym(handle, "Discord_Client_GetToken", api.clientGetToken, false);
+    loadSym(handle, "Discord_Client_RefreshToken", api.clientRefreshToken, false);
+    loadSym(handle, "Discord_Client_UpdateToken", api.clientUpdateToken, false);
+    loadSym(handle, "Discord_Client_Connect", api.clientConnect, false);
+    loadSym(handle, "Discord_Client_Disconnect", api.clientDisconnect, false);
+    loadSym(handle, "Discord_Client_RevokeToken", api.clientRevokeToken, false);
+    loadSym(handle, "Discord_Client_GetStatus", api.clientGetStatus, false);
+    loadSym(handle, "Discord_Client_SetStatusChangedCallback", api.clientSetStatusChangedCallback, false);
+
+    loadSym(handle, "Discord_Client_GetCurrentUserV2", api.clientGetCurrentUserV2, false);
+    loadSym(handle, "Discord_UserHandle_Drop", api.userDrop, false);
+    loadSym(handle, "Discord_UserHandle_Id", api.userId, false);
+    loadSym(handle, "Discord_UserHandle_Username", api.userUsername, false);
+    loadSym(handle, "Discord_UserHandle_GlobalName", api.userGlobalName, false);
+    loadSym(handle, "Discord_UserHandle_DisplayName", api.userDisplayName, false);
+    loadSym(handle, "Discord_UserHandle_AvatarUrl", api.userAvatarUrl, false);
 
     if (!ok) {
         dlclose(handle);
@@ -220,6 +497,11 @@ bool loadLibraryLocked(const char* path) {
 }  // namespace
 
 extern "C" {
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    gJvm = vm;
+    return JNI_VERSION_1_6;
+}
 
 JNIEXPORT jboolean JNICALL
 Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeLoad(
@@ -242,6 +524,28 @@ Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeIsLoaded(
     return gApi.handle != nullptr ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeSetStatusListener(
+    JNIEnv* env,
+    jobject,
+    jobject listener
+) {
+    {
+        std::lock_guard<std::mutex> listenerLock(gListenerMutex);
+        if (gStatusListener) {
+            env->DeleteGlobalRef(gStatusListener);
+            gStatusListener = nullptr;
+        }
+        if (listener) {
+            gStatusListener = env->NewGlobalRef(listener);
+        }
+    }
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (gApi.handle && gClientReady && gApi.clientSetStatusChangedCallback) {
+        gApi.clientSetStatusChangedCallback(&gClient, onStatusChanged, nullptr, nullptr);
+    }
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeInitialize(
     JNIEnv*,
@@ -258,10 +562,262 @@ Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeInitialize(
         }
         gApi.clientInit(&gClient);
         gApi.clientSetApplicationId(&gClient, static_cast<uint64_t>(applicationId));
+        if (gApi.clientSetStatusChangedCallback) {
+            gApi.clientSetStatusChangedCallback(&gClient, onStatusChanged, nullptr, nullptr);
+        }
         gClientReady = true;
     }
     startCallbackPump();
     return JNI_TRUE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeGetDefaultPresenceScopes(
+    JNIEnv* env,
+    jobject
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gApi.getDefaultPresenceScopes) {
+        return env->NewStringUTF("openid sdk.social_layer_presence");
+    }
+    Discord_String ds{};
+    gApi.getDefaultPresenceScopes(&ds);
+    return env->NewStringUTF(takeOwnedString(ds).c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeAuthorize(
+    JNIEnv* env,
+    jobject,
+    jlong applicationId,
+    jstring scopes,
+    jstring customSchemeParam,
+    jobject callback
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gApi.handle || !gClientReady || !gApi.clientAuthorize || !gApi.createCodeVerifier ||
+        !gApi.verifierChallenge || !gApi.verifierString || !gApi.authArgsInit ||
+        !gApi.authArgsSetClientId || !gApi.authArgsSetScopes || !gApi.authArgsSetCodeChallenge) {
+        return JNI_FALSE;
+    }
+
+    Discord_AuthorizationCodeVerifier verifier{};
+    gApi.createCodeVerifier(&gClient, &verifier);
+
+    Discord_String verifierStr{};
+    gApi.verifierString(&verifier, &verifierStr);
+    std::string verifierValue = takeOwnedString(verifierStr);
+
+    Discord_AuthorizationCodeChallenge challenge{};
+    gApi.verifierChallenge(&verifier, &challenge);
+
+    std::string scopeValue = toStdString(env, scopes);
+    if (scopeValue.empty() && gApi.getDefaultPresenceScopes) {
+        Discord_String ds{};
+        gApi.getDefaultPresenceScopes(&ds);
+        scopeValue = takeOwnedString(ds);
+    }
+
+    Discord_AuthorizationArgs args{};
+    gApi.authArgsInit(&args);
+    gApi.authArgsSetClientId(&args, static_cast<uint64_t>(applicationId));
+    gApi.authArgsSetScopes(&args, toDiscordString(scopeValue));
+    gApi.authArgsSetCodeChallenge(&args, &challenge);
+
+    const std::string schemeParam = toStdString(env, customSchemeParam);
+    if (!schemeParam.empty() && gApi.authArgsSetCustomSchemeParam) {
+        Discord_String ds = toDiscordString(schemeParam);
+        gApi.authArgsSetCustomSchemeParam(&args, &ds);
+    }
+
+    auto* ref = new CallbackRef{env->NewGlobalRef(callback), verifierValue};
+    gApi.clientAuthorize(&gClient, &args, onAuthorizeComplete, freeCallbackRef, ref);
+
+    gApi.authArgsDrop(&args);
+    gApi.challengeDrop(&challenge);
+    gApi.verifierDrop(&verifier);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeGetToken(
+    JNIEnv* env,
+    jobject,
+    jlong applicationId,
+    jstring code,
+    jstring codeVerifier,
+    jstring redirectUri,
+    jobject callback
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gApi.handle || !gClientReady || !gApi.clientGetToken) return JNI_FALSE;
+
+    const std::string codeStr = toStdString(env, code);
+    const std::string verifierStr = toStdString(env, codeVerifier);
+    const std::string redirectStr = toStdString(env, redirectUri);
+
+    auto* ref = new CallbackRef{env->NewGlobalRef(callback), {}};
+    gApi.clientGetToken(
+        &gClient,
+        static_cast<uint64_t>(applicationId),
+        toDiscordString(codeStr),
+        toDiscordString(verifierStr),
+        toDiscordString(redirectStr),
+        onTokenComplete,
+        freeCallbackRef,
+        ref
+    );
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeRefreshToken(
+    JNIEnv* env,
+    jobject,
+    jlong applicationId,
+    jstring refreshToken,
+    jobject callback
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gApi.handle || !gClientReady || !gApi.clientRefreshToken) return JNI_FALSE;
+
+    const std::string tokenStr = toStdString(env, refreshToken);
+    auto* ref = new CallbackRef{env->NewGlobalRef(callback), {}};
+    gApi.clientRefreshToken(
+        &gClient,
+        static_cast<uint64_t>(applicationId),
+        toDiscordString(tokenStr),
+        onTokenComplete,
+        freeCallbackRef,
+        ref
+    );
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeUpdateTokenAndConnect(
+    JNIEnv* env,
+    jobject,
+    jint tokenType,
+    jstring token,
+    jobject callback
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gApi.handle || !gClientReady || !gApi.clientUpdateToken) return JNI_FALSE;
+
+    const std::string tokenStr = toStdString(env, token);
+    auto* ref = new CallbackRef{env->NewGlobalRef(callback), {}};
+    gApi.clientUpdateToken(
+        &gClient,
+        static_cast<int32_t>(tokenType),
+        toDiscordString(tokenStr),
+        onUpdateTokenAndConnectComplete,
+        freeCallbackRef,
+        ref
+    );
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeDisconnect(
+    JNIEnv*,
+    jobject
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gApi.handle || !gClientReady || !gApi.clientDisconnect) return;
+    gApi.clientDisconnect(&gClient);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeRevokeToken(
+    JNIEnv* env,
+    jobject,
+    jlong applicationId,
+    jstring token,
+    jobject callback
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gApi.handle || !gClientReady || !gApi.clientRevokeToken) return JNI_FALSE;
+
+    const std::string tokenStr = toStdString(env, token);
+    auto* ref = new CallbackRef{env->NewGlobalRef(callback), {}};
+    gApi.clientRevokeToken(
+        &gClient,
+        static_cast<uint64_t>(applicationId),
+        toDiscordString(tokenStr),
+        onResultComplete,
+        freeCallbackRef,
+        ref
+    );
+    return JNI_TRUE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeGetStatus(
+    JNIEnv*,
+    jobject
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gApi.handle || !gClientReady || !gApi.clientGetStatus) return 0;
+    return static_cast<jint>(gApi.clientGetStatus(&gClient));
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_roshancodespace_discord_1social_1rpc_NativeBridge_nativeGetCurrentUser(
+    JNIEnv* env,
+    jobject
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gApi.handle || !gClientReady || !gApi.clientGetCurrentUserV2 || !gApi.userDrop) {
+        return nullptr;
+    }
+
+    Discord_UserHandle user{};
+    if (!gApi.clientGetCurrentUserV2(&gClient, &user)) {
+        return nullptr;
+    }
+
+    const std::string idStr = gApi.userId ? std::to_string(gApi.userId(&user)) : "";
+
+    std::string username;
+    if (gApi.userUsername) {
+        Discord_String ds{};
+        gApi.userUsername(&user, &ds);
+        username = takeOwnedString(ds);
+    }
+
+    std::string globalName;
+    if (gApi.userGlobalName) {
+        Discord_String ds{};
+        if (gApi.userGlobalName(&user, &ds)) {
+            globalName = takeOwnedString(ds);
+        }
+    }
+
+    std::string displayName;
+    if (gApi.userDisplayName) {
+        Discord_String ds{};
+        gApi.userDisplayName(&user, &ds);
+        displayName = takeOwnedString(ds);
+    }
+
+    std::string avatarUrl;
+    if (gApi.userAvatarUrl) {
+        Discord_String ds{};
+        gApi.userAvatarUrl(&user, 2, 2, &ds);
+        avatarUrl = takeOwnedString(ds);
+    }
+
+    gApi.userDrop(&user);
+
+    jclass stringClass = env->FindClass("java/lang/String");
+    jobjectArray result = env->NewObjectArray(5, stringClass, nullptr);
+    env->SetObjectArrayElement(result, 0, env->NewStringUTF(idStr.c_str()));
+    env->SetObjectArrayElement(result, 1, env->NewStringUTF(username.c_str()));
+    env->SetObjectArrayElement(result, 2, globalName.empty() ? nullptr : env->NewStringUTF(globalName.c_str()));
+    env->SetObjectArrayElement(result, 3, env->NewStringUTF(displayName.c_str()));
+    env->SetObjectArrayElement(result, 4, avatarUrl.empty() ? nullptr : env->NewStringUTF(avatarUrl.c_str()));
+    return result;
 }
 
 JNIEXPORT jboolean JNICALL

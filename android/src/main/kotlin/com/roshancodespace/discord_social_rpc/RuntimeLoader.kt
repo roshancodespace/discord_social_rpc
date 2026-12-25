@@ -6,6 +6,31 @@ import android.system.Os
 import dalvik.system.DexClassLoader
 import java.io.File
 
+internal interface AuthCallback {
+    fun onSuccess(code: String, redirectUri: String, codeVerifier: String)
+    fun onError(message: String)
+}
+
+internal interface TokenCallback {
+    fun onSuccess(
+        accessToken: String,
+        refreshToken: String,
+        tokenType: Int,
+        expiresIn: Int,
+        scopes: String,
+    )
+    fun onError(message: String)
+}
+
+internal interface ResultCallback {
+    fun onSuccess()
+    fun onError(message: String)
+}
+
+internal interface StatusListener {
+    fun onStatusChanged(status: Int)
+}
+
 internal object NativeBridge {
     init {
         System.loadLibrary("discord_social_rpc_bridge")
@@ -13,7 +38,40 @@ internal object NativeBridge {
 
     external fun nativeLoad(path: String?): Boolean
     external fun nativeIsLoaded(): Boolean
+    external fun nativeSetStatusListener(listener: StatusListener?)
     external fun nativeInitialize(applicationId: Long): Boolean
+    external fun nativeGetDefaultPresenceScopes(): String
+    external fun nativeAuthorize(
+        applicationId: Long,
+        scopes: String?,
+        customSchemeParam: String?,
+        callback: AuthCallback,
+    ): Boolean
+    external fun nativeGetToken(
+        applicationId: Long,
+        code: String,
+        codeVerifier: String,
+        redirectUri: String,
+        callback: TokenCallback,
+    ): Boolean
+    external fun nativeRefreshToken(
+        applicationId: Long,
+        refreshToken: String,
+        callback: TokenCallback,
+    ): Boolean
+    external fun nativeUpdateTokenAndConnect(
+        tokenType: Int,
+        token: String,
+        callback: ResultCallback,
+    ): Boolean
+    external fun nativeDisconnect()
+    external fun nativeRevokeToken(
+        applicationId: Long,
+        token: String,
+        callback: ResultCallback,
+    ): Boolean
+    external fun nativeGetStatus(): Int
+    external fun nativeGetCurrentUser(): Array<String?>?
     external fun nativeUpdateActivity(
         name: String?,
         type: Int,
@@ -102,7 +160,7 @@ internal class RuntimeLoader(private val context: Context) {
 
     private fun markReadOnly(file: File) {
         try {
-            Os.chmod(file.absolutePath, 0b100_000_000) // 0400 owner-read only
+            Os.chmod(file.absolutePath, 0b100_000_000)
         } catch (_: Throwable) {
             file.setReadOnly()
         }
